@@ -108,7 +108,7 @@ class CoxPHLoss(nn.Module):
             return log_hz.sum() * 0.0
         t = time.to(torch.float32).view(-1)
         return self._fn(log_hz, ev, t, ties_method=self.ties_method,
-                        reduction=self.reduction, checks=False)
+                        reduction=self.reduction)
 
 
 class DeepHitLoss(nn.Module):
@@ -193,7 +193,7 @@ class WeibullLoss(nn.Module):
         if ev.sum() == 0:
             return log_params.sum() * 0.0
         return self._fn(log_params, ev, time.float().view(-1),
-                        reduction=self.reduction, checks=False)
+                        reduction=self.reduction)
 
 
 class SoftLogRankLoss(nn.Module):
