@@ -9,11 +9,11 @@ from lightning.pytorch.loggers import CSVLogger
 from omegaconf import OmegaConf
 import torch
 
-from parsing_utils import make_omegaconf_resolvers
+from medsurvival3d.cli._resolvers import make_omegaconf_resolvers
 
 
-@hydra.main(version_base=None, config_path="./cli_configs", config_name="train")
-def main(cfg):
+@hydra.main(version_base=None, config_path="../cli_configs", config_name="train")
+def _train(cfg):
 
     # seeding
     if cfg.seed:
@@ -133,7 +133,11 @@ def main(cfg):
         wandb.finish()
 
 
-if __name__ == "__main__":
+def main():
     os.environ["WANDB__SERVICE_WAIT"] = "300"
     make_omegaconf_resolvers()
+    _train()
+
+
+if __name__ == "__main__":
     main()
