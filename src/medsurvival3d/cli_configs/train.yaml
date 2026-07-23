@@ -81,7 +81,7 @@ trainer:
   deterministic: False
   precision: '16-mixed'
   enable_progress_bar: True
-  strategy: 'ddp'
+  strategy: 'auto'
   logger: 
     _target_: lightning.pytorch.loggers.WandbLogger
     save_dir: ${exp_dir}/${teamname}/survival/${data.module.name}
