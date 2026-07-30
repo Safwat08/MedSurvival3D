@@ -21,6 +21,10 @@ hd-bet
 
 # --- Survival analysis stack (imported by medsurvival3d; previously missing) ---
 pycox
+# Pin numba/llvmlite: a fresh resolve on Python 3.12 otherwise lets pycox pull
+# numba 0.53 / llvmlite 0.36, whose wheels only support Python <3.10 and fail to build.
+numba>=0.60
+llvmlite>=0.43
 torchsurv
 lifelines
 scikit-survival
