@@ -9,10 +9,13 @@ It has been adapted for 3D survival modeling and can fine-tune checkpoints from
 
 ## Installation
 
-Install the requirements in a virtual environment:
+Install into a virtual environment. `requirements.txt` carries the full
+dependency set; the editable install then puts the package and its two console
+commands on your `PATH`:
 
 ```shell
 pip install -r requirements.txt
+pip install -e .          # provides the `medsurvival3d-train` / `medsurvival3d-infer` commands
 ```
 
 You may need to adapt the CUDA versions for `torch` and `torchvision`.
@@ -20,11 +23,14 @@ You may need to adapt the CUDA versions for `torch` and `torchvision`.
 ## Running 3D Survival
 
 > This fork trains **discrete-time survival** models, not the upstream
-> classification task. The runnable surface is `main.py` (training) and
-> `medsurvival3d/inference/survival.py` (inference), both driven by Hydra.
-> **Always run from the repository root** so local package imports resolve.
+> classification task. After `pip install -e .` two Hydra-driven console
+> commands are on your `PATH`: `medsurvival3d-train` (training) and
+> `medsurvival3d-infer` (inference). The editable install makes package imports
+> and Hydra config discovery resolve from **any** working directory — you no
+> longer need to `cd` into the repo.
 
-`main.py` composes environment, model, and data config groups. Override any
+`medsurvival3d-train` composes environment, model, and data config groups
+(shipped as package data under `src/medsurvival3d/cli_configs/`). Override any
 value on the command line:
 
 | Group | Options | Default |
@@ -43,7 +49,7 @@ The model config defaults to `pretrained: True`, so you **must** pass
 `model.chpt_path` or the run crashes in `torch.load(None)`:
 
 ```shell
-WANDB_MODE=offline python main.py \
+WANDB_MODE=offline medsurvival3d-train \
   env=<env_config> \
   data=<data_config> \
   model.chpt_path=/path/to/checkpoint_final.pth \
@@ -53,7 +59,7 @@ WANDB_MODE=offline python main.py \
 ## Train — from scratch (no checkpoint)
 
 ```shell
-WANDB_MODE=offline python main.py \
+WANDB_MODE=offline medsurvival3d-train \
   env=<env_config> \
   data=<data_config> \
   model.pretrained=False \
@@ -63,7 +69,7 @@ WANDB_MODE=offline python main.py \
 ## Quick smoke test (one train + val step)
 
 ```shell
-WANDB_MODE=offline python main.py \
+WANDB_MODE=offline medsurvival3d-train \
   env=<env_config> \
   data=<data_config> \
   model.chpt_path=/path/to/checkpoint_final.pth \
@@ -86,23 +92,19 @@ WANDB_MODE=offline python main.py \
 
 ## Inference / evaluation
 
-A second Hydra entry point, `medsurvival3d/inference/survival.py`, loads the best
-checkpoint per fold from a finished run's `exp_dir`, runs val+test, ensembles
-folds, and writes `metrics.csv`
-+ per-fold predictions. Required args: `exp_dir` (training output dir containing
-`config.yaml`), `splits_json`, `pred_dir`:
+The second console command, `medsurvival3d-infer`
+(`medsurvival3d/inference/survival.py`), loads the best checkpoint per fold from
+a finished run's `exp_dir`, runs val+test, ensembles folds, and writes
+`metrics.csv` + per-fold predictions. Required args: `exp_dir` (training output
+dir containing `config.yaml`), `splits_json`, `pred_dir`:
 
 ```shell
-python -m medsurvival3d.inference.survival \
+medsurvival3d-infer \
   exp_dir=/your/training/run/dir \
   splits_json=/path/to/splits.json \
   pred_dir=/your/predictions/out \
   folds=[0,1,2,3,4]
 ```
-
-> Run the inference CLI from the repository root so imports and Hydra config
-> resolution work correctly.
-
 
 
 **If you use this codebase, please cite:**
