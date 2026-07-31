@@ -103,6 +103,8 @@ datasets/imagenet_resize.py
 !cli_configs/*
 
 # Agent / session state and test caches
+.claude/
+.codegraph/
 .hpo_agent/
 .pytest_cache/
 .remember/
