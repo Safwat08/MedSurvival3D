@@ -4,6 +4,7 @@ import sys
 
 import hydra
 import wandb
+from hydra.core.hydra_config import HydraConfig
 from hydra.utils import instantiate
 from lightning.pytorch import seed_everything
 from lightning.pytorch.loggers import CSVLogger
@@ -32,7 +33,12 @@ def _train(cfg):
     log_path = Path(cfg.trainer.logger.save_dir)
     log_path.mkdir(parents=True, exist_ok=True)
 
-    uid = cfg.output_subdir.split("/")[-1]
+    # Use the path Hydra actually resolved, NOT cfg.output_subdir. Both end in
+    # ${make_group_name:} -> uuid4(), and OmegaConf caches resolvers per config
+    # object, so re-resolving from the task tree yields a DIFFERENT uuid than the
+    # one Hydra used to write config.yaml. See _resolvers.py.
+    run_dir = HydraConfig.get().output_subdir
+    uid = run_dir.split("/")[-1]
     cfg.trainer.logger.group = uid
     base_logger_name = cfg.trainer.logger.get("name", None)
 
@@ -88,13 +94,13 @@ def _train(cfg):
         if cfg.trainer["enable_checkpointing"]:
             for i in cfg.trainer.callbacks:
                 if i["_target_"] == "lightning.pytorch.callbacks.ModelCheckpoint":
-                    # Derive from output_subdir rather than rebuilding the path, so
-                    # checkpoints always land beside the config.yaml Hydra writes to
-                    # that same directory. medsurvival3d-infer needs both under one
-                    # exp_dir; re-deriving here previously dropped the
-                    # `${teamname}/survival/` segment and split them across two trees.
+                    # `run_dir` is Hydra's own resolved output_subdir, so checkpoints
+                    # land beside the config.yaml Hydra wrote there. Do NOT substitute
+                    # cfg.output_subdir: it re-resolves ${make_group_name:} against a
+                    # different config object and yields a sibling uuid directory.
+                    # medsurvival3d-infer needs both under one exp_dir.
                     i["dirpath"] = os.path.join(
-                        str(cfg.output_subdir),
+                        run_dir,
                         str(cfg.data.module.fold),
                     )
 
