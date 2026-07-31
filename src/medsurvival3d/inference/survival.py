@@ -3,7 +3,6 @@ import json
 import math
 import os
 import re
-import sys
 import warnings
 from pathlib import Path
 
@@ -22,12 +21,8 @@ except ModuleNotFoundError:
     instantiate = None
     OmegaConf = None
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
-
 try:
-    from parsing_utils import make_omegaconf_resolvers
+    from medsurvival3d.cli._resolvers import make_omegaconf_resolvers
 except ModuleNotFoundError:
     make_omegaconf_resolvers = None
 
@@ -952,7 +947,7 @@ def _inference_impl(cfg):
 if hydra is not None:
     inference = hydra.main(
         version_base=None,
-        config_path="./cli_configs",
+        config_path="../cli_configs",
         config_name="inference_survival",
     )(_inference_impl)
 else:
@@ -960,8 +955,11 @@ else:
         raise ModuleNotFoundError("Hydra/OmegaConf is required for survival inference.")
 
 
-if __name__ == "__main__":
-    if make_omegaconf_resolvers is None:
-        raise ModuleNotFoundError("OmegaConf is required for survival inference.")
-    make_omegaconf_resolvers()
+def main():
+    if make_omegaconf_resolvers is not None:
+        make_omegaconf_resolvers()
     inference()
+
+
+if __name__ == "__main__":
+    main()

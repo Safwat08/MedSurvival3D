@@ -13,4 +13,4 @@ model:
   finetune_method: full
 
 trainer:
-  strategy: 'ddp_find_unused_parameters_true'
+  strategy: 'auto'

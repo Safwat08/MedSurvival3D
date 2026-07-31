@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import sys
 
 import hydra
 import wandb
@@ -9,17 +10,17 @@ from lightning.pytorch.loggers import CSVLogger
 from omegaconf import OmegaConf
 import torch
 
-from parsing_utils import make_omegaconf_resolvers
+from medsurvival3d.cli._resolvers import make_omegaconf_resolvers
 
 
-@hydra.main(version_base=None, config_path="./cli_configs", config_name="train")
-def main(cfg):
+@hydra.main(version_base=None, config_path="../cli_configs", config_name="train")
+def _train(cfg):
 
     # seeding
     if cfg.seed:
+        # Seed RNG for reproducibility, but do NOT force trainer.deterministic=True:
+        # the CUDA avg_pool3d backward has no deterministic kernel and would crash.
         seed_everything(cfg.seed)
-        cfg.trainer.benchmark = False
-        cfg.trainer.deterministic = True
 
     # setup logger
     try:
@@ -49,6 +50,25 @@ def main(cfg):
         ]
 
     print(OmegaConf.to_yaml(cfg))
+
+    # Non-interactive terminals (SSH/CI) crash the Rich progress bar (IndexError on
+    # clear_live). Disable it automatically when stdout is not a TTY. `callbacks` was
+    # flattened to a list above, so drop the RichProgressBar entry by target (Lightning
+    # errors if enable_progress_bar=False but a progress-bar callback remains).
+    if not sys.stdout.isatty():
+        cfg.trainer.enable_progress_bar = False
+        cfg.trainer.callbacks = [
+            i
+            for i in cfg.trainer.callbacks
+            if i["_target_"] != "lightning.pytorch.callbacks.RichProgressBar"
+        ]
+
+    # Fail fast with a clear message instead of torch.load(None) deep in model build.
+    if cfg.model.pretrained and not cfg.model.get("chpt_path"):
+        sys.exit(
+            "error: model.pretrained=True requires model.chpt_path=/path/to/checkpoint.pth\n"
+            "       (or pass model.pretrained=False to train from scratch)"
+        )
 
     # in case of Cross Validation loop over the folds (default is 1 (no Cross Validation))
     for k in range(cfg.data.cv.k):
@@ -133,7 +153,11 @@ def main(cfg):
         wandb.finish()
 
 
-if __name__ == "__main__":
+def main():
     os.environ["WANDB__SERVICE_WAIT"] = "300"
     make_omegaconf_resolvers()
+    _train()
+
+
+if __name__ == "__main__":
     main()
