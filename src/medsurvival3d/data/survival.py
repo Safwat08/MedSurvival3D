@@ -17,6 +17,11 @@ def _load_split_ids(split_file, split, fold):
     else:
         fold_splits = splits_data.get(str(fold), splits_data)
 
+    # Deliberate: generate_crossval_split writes only train/val, and a request for
+    # 'test' resolves to this fold's held-out val set. Cross-validation inference is
+    # pooled out-of-fold — the union of every fold's held-out set is the full cohort
+    # (see make_ensemble_outputs). Do NOT "fix" this into a raise without also
+    # reworking the ensemble, which depends on folds having disjoint held-out sets.
     split_key = split if split in fold_splits else "val"
     return fold_splits[split_key]
 

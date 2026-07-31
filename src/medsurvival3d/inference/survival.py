@@ -743,56 +743,61 @@ def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risk
 
 
 def make_ensemble_outputs(fold_results, survival_loss_name):
-    base = fold_results[0]["test_outputs"]
+    """Pool per-fold held-out predictions into one full-cohort out-of-fold table.
+
+    Every fold predicts on its own held-out set and those sets are disjoint, so their
+    union is the whole cohort with each patient scored exactly once, by the one model
+    that did not train on them. Rows are therefore CONCATENATED along the patient axis.
+
+    This previously averaged across folds with `np.stack(...).mean(axis=0)`, which is
+    only valid if every fold scored the same patients. That does not hold: with unequal
+    fold sizes np.stack raises outright, and with equal ones it silently averages
+    different patients together.
+
+    Each per-loss derivation below is row-wise, so pooling first and deriving after is
+    equivalent to deriving per fold and pooling after.
+    """
+
+    def pooled(field):
+        return np.concatenate(
+            [result["test_outputs"][field] for result in fold_results], axis=0
+        )
+
+    meta = {
+        # patient_id is a list of case ids, not an array
+        "patient_id": [
+            pid for result in fold_results for pid in result["test_outputs"]["patient_id"]
+        ],
+        "split": "test",
+        "fold": "ensemble",
+        "time_bin": pooled("time_bin"),
+        "time": pooled("time"),
+        "event": pooled("event"),
+    }
 
     if survival_loss_name == "soft_logrank":
-        logit = np.stack(
-            [result["test_outputs"]["risk"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
-        p_high = 1.0 / (1.0 + np.exp(-logit))
+        logit = pooled("risk")
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
-            "p_high": p_high,
+            **meta,
+            "p_high": 1.0 / (1.0 + np.exp(-logit)),
             "risk": logit,
             "predicted_survival_time": np.full_like(logit, fill_value=np.nan, dtype=float),
         }
 
     if survival_loss_name == "cox":
-        risk = np.stack(
-            [result["test_outputs"]["risk"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        risk = pooled("risk")
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "risk": risk,
             "predicted_survival_time": np.full_like(risk, fill_value=np.nan, dtype=float),
         }
 
     if survival_loss_name == "deephit":
-        pmf = np.stack(
-            [result["test_outputs"]["pmf"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        pmf = pooled("pmf")
         survival = (1.0 - np.cumsum(pmf, axis=1)).clip(0.0, 1.0)
         survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "pmf": pmf,
             "survival": survival,
             "predicted_survival_time": survival_time,
@@ -800,36 +805,23 @@ def make_ensemble_outputs(fold_results, survival_loss_name):
         }
 
     if survival_loss_name in CURVE_LOSSES and survival_loss_name != "nll":
-        # pmf/mtlr/bcesurv/weibull/pchazard: average already-correct survival curves.
-        survival = np.stack(
-            [result["test_outputs"]["survival"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        # pmf/mtlr/bcesurv/weibull/pchazard: already-correct survival curves.
+        survival = pooled("survival")
         survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "survival": survival,
             "predicted_survival_time": survival_time,
             "risk": -survival.sum(axis=1),
         }
 
-    # nll (default) — unchanged behaviour
-    logits = np.stack([result["test_outputs"]["logits"] for result in fold_results], axis=0).mean(axis=0)
+    # nll (default)
+    logits = pooled("logits")
     hazards = _tensor_to_numpy(logits_to_hazard(torch.as_tensor(logits)))
     survival = _tensor_to_numpy(hazard_to_survival(torch.as_tensor(hazards)))
     survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
     return {
-        "patient_id": base["patient_id"],
-        "split": "test",
-        "fold": "ensemble",
-        "time_bin": base["time_bin"],
-        "time": base["time"],
-        "event": base["event"],
+        **meta,
         "logits": logits,
         "hazards": hazards,
         "survival": survival,
