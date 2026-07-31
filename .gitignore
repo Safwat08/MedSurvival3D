@@ -102,6 +102,12 @@ datasets/imagenet_resize.py
 
 !cli_configs/*
 
+# Site/data-specific Hydra data configs: these hardcode absolute paths to a
+# particular machine's dataset, so they stay local. Only generic configs that
+# resolve through ${data_dir} belong in git.
+src/medsurvival3d/cli_configs/data/survival_synth_*.yaml
+src/medsurvival3d/cli_configs/data/survival_meningioma_*.yaml
+
 # Agent / session state and test caches
 .claude/
 .codegraph/
