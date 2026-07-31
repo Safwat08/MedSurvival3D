@@ -78,7 +78,9 @@ def _train(cfg):
             if cfg.data.module.fold is not None:
                 pass
             else:
-                cfg.data.module.fold = "0"
+                # int, not str: splits files are JSON lists indexed by fold, and
+                # `splits_data["0"]` raises TypeError.
+                cfg.data.module.fold = 0
 
         if base_logger_name:
             cfg.trainer.logger.name = f"{base_logger_name}_fold_{cfg.data.module.fold}"
@@ -86,11 +88,13 @@ def _train(cfg):
         if cfg.trainer["enable_checkpointing"]:
             for i in cfg.trainer.callbacks:
                 if i["_target_"] == "lightning.pytorch.callbacks.ModelCheckpoint":
+                    # Derive from output_subdir rather than rebuilding the path, so
+                    # checkpoints always land beside the config.yaml Hydra writes to
+                    # that same directory. medsurvival3d-infer needs both under one
+                    # exp_dir; re-deriving here previously dropped the
+                    # `${teamname}/survival/` segment and split them across two trees.
                     i["dirpath"] = os.path.join(
-                        str(cfg.exp_dir),
-                        str(cfg.data.module.name),
-                        "checkpoints",
-                        uid,
+                        str(cfg.output_subdir),
                         str(cfg.data.module.fold),
                     )
 
