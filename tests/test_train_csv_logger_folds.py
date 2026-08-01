@@ -8,7 +8,7 @@ on how many folds ran before it.
 
 from omegaconf import OmegaConf
 
-from medsurvival3d.cli.train import _resolve_fold_loggers
+from medsurvival3d.cli.train import _csv_logger_for_fold, _resolve_fold_loggers
 
 
 def _trainer_cfg():
@@ -68,3 +68,29 @@ def test_trainer_cfg_drops_both_logger_keys():
     assert "csv_logger_dir" not in trainer_cfg
     assert "logger" not in trainer_cfg
     assert trainer_cfg["max_epochs"] == 1
+
+
+# The separate bug: where the CSVLogger WRITES. `_resolve_fold_loggers` above only
+# decides the logger *configuration*, which is identical for every fold by design --
+# so none of the tests above can see this. The logger was built with version="" for
+# every fold, putting all folds' metrics.csv at one path. These assert on Lightning's
+# own computed `log_dir`, not on the kwargs we pass, so they stay honest if Lightning
+# changes how it assembles that path.
+
+
+def test_each_fold_gets_its_own_csv_log_directory():
+    log_dirs = [_csv_logger_for_fold("/tmp/csvlogs", fold).log_dir for fold in range(3)]
+
+    assert len(set(log_dirs)) == 3, log_dirs
+
+
+def test_csv_log_directory_is_named_for_its_fold():
+    log_dir = _csv_logger_for_fold("/tmp/csvlogs", 2).log_dir
+
+    assert log_dir.rstrip("/").endswith("2"), log_dir
+
+
+def test_csv_log_directory_stays_under_the_configured_root():
+    log_dir = _csv_logger_for_fold("/tmp/csvlogs", 1).log_dir
+
+    assert log_dir.startswith("/tmp/csvlogs"), log_dir
