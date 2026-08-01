@@ -37,6 +37,21 @@ def _resolve_fold_loggers(cfg_trainer):
     return csv_logger_dir, logger_cfg, trainer_cfg
 
 
+def _csv_logger_for_fold(csv_logger_dir, fold):
+    """Build the per-fold CSVLogger, writing under a directory named for the fold.
+
+    Lightning resolves `log_dir` as `save_dir/name/version`. This previously passed
+    `version=""` for every fold, so all folds shared one `log_dir` and each fold
+    silently overwrote the previous fold's `metrics.csv` — leaving only the last
+    fold's, with nothing in the output to indicate the others had ever been written.
+
+    Putting the fold in `version` mirrors how the checkpoint `dirpath` is already
+    built (`os.path.join(run_dir, str(fold))`), so both artefacts land under the same
+    per-fold segment.
+    """
+    return CSVLogger(save_dir=str(csv_logger_dir), name="", version=str(fold))
+
+
 @hydra.main(version_base=None, config_path="../cli_configs", config_name="train")
 def _train(cfg):
 
@@ -131,7 +146,7 @@ def _train(cfg):
         csv_logger_dir, trainer_logger, trainer_cfg = _resolve_fold_loggers(cfg.trainer)
         if csv_logger_dir:
             wandb_logger = instantiate(trainer_logger)
-            csv_logger = CSVLogger(save_dir=str(csv_logger_dir), name="", version="")
+            csv_logger = _csv_logger_for_fold(csv_logger_dir, cfg.data.module.fold)
             # Built from the filtered copy: `logger` is passed explicitly here and
             # `csv_logger_dir` is not a Trainer argument. cfg.trainer itself stays
             # intact so the next fold reads the same configuration.
