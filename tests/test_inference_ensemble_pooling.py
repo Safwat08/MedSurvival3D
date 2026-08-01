@@ -74,3 +74,17 @@ def test_labels_carry_through_aligned_with_patients(fold_results):
     for field in ("time_bin", "time", "event"):
         expected = np.concatenate([f["test_outputs"][field] for f in fold_results])
         np.testing.assert_array_equal(out[field], expected)
+
+
+@pytest.mark.parametrize("loss", ["nll", "cox", "soft_logrank", "deephit", "pmf"])
+def test_pooled_table_is_labelled_oof_not_test(fold_results, loss):
+    """The split label must not read as held-out test performance.
+
+    This table is every fold's held-out set unioned, i.e. the full training cohort
+    scored out-of-fold. The label reaches both the `split` column of every row in
+    ensemble/test/predictions.csv and the ensemble row of metrics.csv, so calling it
+    "test" is what would let someone report these as held-out numbers. Directory
+    paths are deliberately not renamed; only the label is.
+    """
+    out = make_ensemble_outputs(fold_results, loss)
+    assert out["split"] == "oof"
