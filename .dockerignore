@@ -1,0 +1,34 @@
+# Keep the build context small and reproducible. The Mac's CPU-only .venv in
+# particular must never reach the image.
+.venv/
+.git/
+.gitignore
+
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Local agent state and gitignored working notes — not part of the package.
+.claude/
+.codegraph/
+.hpo_agent/
+.remember/
+docs/
+CLAUDE.md
+HANDOFF.md
+TODO.md
+
+# Data and experiment outputs are mounted at run time, never baked in.
+data/
+*.b2nd
+*.nii
+*.nii.gz
+*.ckpt
+*.pth
+
+Dockerfile
+.dockerignore

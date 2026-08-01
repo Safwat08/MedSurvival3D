@@ -33,6 +33,7 @@ from medsurvival3d.models.losses import (
     logits_to_hazard,
     survival_to_time,
 )
+from medsurvival3d.utils.survival_labels import time_to_survival_bin
 from sksurv.metrics import concordance_index_censored as _sksurv_cic
 
 # All survival losses that produce a full survival curve (S(t) at each bin).
@@ -235,7 +236,9 @@ def _resolve_survival_loss_name(training_cfg):
     return name
 
 
-def run_split_inference(model, dataloader, dataset, device, split, fold):
+def run_split_inference(
+    model, dataloader, dataset, device, split, fold, cut_points_years, num_time_bins
+):
     outputs = {
         "logits": [],
         "hazard": [],
@@ -259,8 +262,22 @@ def run_split_inference(model, dataloader, dataset, device, split, fold):
             batch_size = images.shape[0]
             for key in outputs:
                 outputs[key].append(_tensor_to_numpy(y_hat[key]))
-            time_bins.append(_tensor_to_numpy(target["time_bin"]).reshape(-1))
-            times.append(_tensor_to_numpy(target.get("time", target["time_bin"])).reshape(-1))
+            # Mirror unpack_survival_targets' precedence: when a continuous time
+            # is present it is authoritative and the bin is derived from it.
+            # SurvivalData fabricates "time_bin" as int(time_years) whenever the
+            # label carried no explicit bin, which exceeds num_time_bins - 1 for
+            # any cohort followed past the last cut point (e.g. 10.7y -> 10 on a
+            # 5-bin model). Only trust the batch's bin when there is no time.
+            if "time" in target:
+                batch_time = target["time"].reshape(-1)
+                batch_bin = time_to_survival_bin(
+                    batch_time, cut_points_years, num_time_bins
+                )
+            else:
+                batch_time = target["time_bin"].reshape(-1)
+                batch_bin = batch_time
+            time_bins.append(_tensor_to_numpy(batch_bin).reshape(-1))
+            times.append(_tensor_to_numpy(batch_time).reshape(-1))
             events.append(_tensor_to_numpy(target["event"]).reshape(-1))
             seen += batch_size
 
@@ -628,6 +645,9 @@ def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risk
     datamodule.setup("predict")
 
     num_bins = int(training_cfg.model.num_time_bins)
+    cut_points_years = torch.as_tensor(
+        list(training_cfg.model.survival_cut_points_years), dtype=torch.float32
+    )
     survival_loss_name = _resolve_survival_loss_name(training_cfg)
     bin_columns = _bin_columns(cfg.time_bin_labels, num_bins)
     landmark_map = _landmark_indices(
@@ -675,7 +695,9 @@ def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risk
         ("val", prediction_dataloader(datamodule, datamodule.val_dataset), datamodule.val_dataset),
         ("test", prediction_dataloader(datamodule, datamodule.test_dataset), datamodule.test_dataset),
     ]:
-        outputs = run_split_inference(model, dataloader, dataset, device, split, fold)
+        outputs = run_split_inference(
+            model, dataloader, dataset, device, split, fold, cut_points_years, num_bins
+        )
         if survival_loss_name in ("cox", "soft_logrank"):
             outputs["risk"] = outputs["risk_scalar"]
         if split == "val":
@@ -743,56 +765,61 @@ def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risk
 
 
 def make_ensemble_outputs(fold_results, survival_loss_name):
-    base = fold_results[0]["test_outputs"]
+    """Pool per-fold held-out predictions into one full-cohort out-of-fold table.
+
+    Every fold predicts on its own held-out set and those sets are disjoint, so their
+    union is the whole cohort with each patient scored exactly once, by the one model
+    that did not train on them. Rows are therefore CONCATENATED along the patient axis.
+
+    This previously averaged across folds with `np.stack(...).mean(axis=0)`, which is
+    only valid if every fold scored the same patients. That does not hold: with unequal
+    fold sizes np.stack raises outright, and with equal ones it silently averages
+    different patients together.
+
+    Each per-loss derivation below is row-wise, so pooling first and deriving after is
+    equivalent to deriving per fold and pooling after.
+    """
+
+    def pooled(field):
+        return np.concatenate(
+            [result["test_outputs"][field] for result in fold_results], axis=0
+        )
+
+    meta = {
+        # patient_id is a list of case ids, not an array
+        "patient_id": [
+            pid for result in fold_results for pid in result["test_outputs"]["patient_id"]
+        ],
+        "split": "test",
+        "fold": "ensemble",
+        "time_bin": pooled("time_bin"),
+        "time": pooled("time"),
+        "event": pooled("event"),
+    }
 
     if survival_loss_name == "soft_logrank":
-        logit = np.stack(
-            [result["test_outputs"]["risk"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
-        p_high = 1.0 / (1.0 + np.exp(-logit))
+        logit = pooled("risk")
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
-            "p_high": p_high,
+            **meta,
+            "p_high": 1.0 / (1.0 + np.exp(-logit)),
             "risk": logit,
             "predicted_survival_time": np.full_like(logit, fill_value=np.nan, dtype=float),
         }
 
     if survival_loss_name == "cox":
-        risk = np.stack(
-            [result["test_outputs"]["risk"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        risk = pooled("risk")
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "risk": risk,
             "predicted_survival_time": np.full_like(risk, fill_value=np.nan, dtype=float),
         }
 
     if survival_loss_name == "deephit":
-        pmf = np.stack(
-            [result["test_outputs"]["pmf"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        pmf = pooled("pmf")
         survival = (1.0 - np.cumsum(pmf, axis=1)).clip(0.0, 1.0)
         survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "pmf": pmf,
             "survival": survival,
             "predicted_survival_time": survival_time,
@@ -800,36 +827,23 @@ def make_ensemble_outputs(fold_results, survival_loss_name):
         }
 
     if survival_loss_name in CURVE_LOSSES and survival_loss_name != "nll":
-        # pmf/mtlr/bcesurv/weibull/pchazard: average already-correct survival curves.
-        survival = np.stack(
-            [result["test_outputs"]["survival"] for result in fold_results],
-            axis=0,
-        ).mean(axis=0)
+        # pmf/mtlr/bcesurv/weibull/pchazard: already-correct survival curves.
+        survival = pooled("survival")
         survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
         return {
-            "patient_id": base["patient_id"],
-            "split": "test",
-            "fold": "ensemble",
-            "time_bin": base["time_bin"],
-            "time": base["time"],
-            "event": base["event"],
+            **meta,
             "survival": survival,
             "predicted_survival_time": survival_time,
             "risk": -survival.sum(axis=1),
         }
 
-    # nll (default) — unchanged behaviour
-    logits = np.stack([result["test_outputs"]["logits"] for result in fold_results], axis=0).mean(axis=0)
+    # nll (default)
+    logits = pooled("logits")
     hazards = _tensor_to_numpy(logits_to_hazard(torch.as_tensor(logits)))
     survival = _tensor_to_numpy(hazard_to_survival(torch.as_tensor(hazards)))
     survival_time = _tensor_to_numpy(survival_to_time(torch.as_tensor(survival))).reshape(-1)
     return {
-        "patient_id": base["patient_id"],
-        "split": "test",
-        "fold": "ensemble",
-        "time_bin": base["time_bin"],
-        "time": base["time"],
-        "event": base["event"],
+        **meta,
         "logits": logits,
         "hazards": hazards,
         "survival": survival,

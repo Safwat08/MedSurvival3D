@@ -11,7 +11,8 @@ def preprocess_dataset_toshape(
         label_dict: dict,
         target_img_size,  # Union[str, Tuple[int, int, int]] – left untyped for flexibility
         num_worker: int,
-        out_folder: str
+        out_folder: str,
+        n_splits: int = 5
 ):
     """
     Preprocess a list of .nii.gz medical image files by computing median spacing/size
@@ -36,6 +37,10 @@ def preprocess_dataset_toshape(
 
         out_folder (str):
             Output directory to save processed data and the labels.json file.
+
+        n_splits (int):
+            Number of cross-validation folds written to splits.json. Must match
+            `data.cv.k` at training time. Defaults to 5.
     """
     print(f"Total .nii.gz files found: {len(nii_files)}")
 
@@ -56,7 +61,7 @@ def preprocess_dataset_toshape(
         json.dump(label_dict, f, indent=2)
 
 
-    split_file = generate_crossval_split(unique_identifiers, n_splits=3)
+    split_file = generate_crossval_split(unique_identifiers, n_splits=n_splits)
 
     with open(os.path.join(out_folder, 'splits.json'), "w") as f:
         json.dump(split_file, f, indent=2)
@@ -70,7 +75,8 @@ def preprocess_dataset_tospacing(
         label_dict: dict,
         target_spacing,  # Union[str, Tuple[int, int, int]] – left untyped for flexibility
         num_worker: int,
-        out_folder: str
+        out_folder: str,
+        n_splits: int = 5
 ):
     """
     Preprocess a list of .nii.gz medical image files by computing median spacing/size
@@ -95,6 +101,10 @@ def preprocess_dataset_tospacing(
 
         out_folder (str):
             Output directory to save processed data and the labels.json file.
+
+        n_splits (int):
+            Number of cross-validation folds written to splits.json. Must match
+            `data.cv.k` at training time. Defaults to 5.
     """
     print(f"Total .nii.gz files found: {len(nii_files)}")
 
@@ -112,7 +122,7 @@ def preprocess_dataset_tospacing(
         json.dump(label_dict, f, indent=2)
 
 
-    split_file = generate_crossval_split(unique_identifiers, n_splits=3)
+    split_file = generate_crossval_split(unique_identifiers, n_splits=n_splits)
 
     with open(os.path.join(out_folder, 'splits.json'), "w") as f:
         json.dump(split_file, f, indent=2)

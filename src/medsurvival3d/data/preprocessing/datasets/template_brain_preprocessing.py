@@ -68,7 +68,8 @@ def run_case(
     Notes:
         - If a brain mask (`masks/{img_id}_0000_bet.nii.gz`) is found, it is used for brain extraction and cropping.
         - Applies Z-score normalization per modality.
-        - Output is saved using Blosc2 compression via `save_case(...)`.
+        - All modalities are stacked into a single `[C, X, Y, Z]` array and written as
+          `{img_id}.b2nd` via `save_case(...)`, which is the filename `SurvivalData` loads.
     """
     base_img_path = join(base_path, 'imagesTr', img_id)
     mask_path = join(base_path, 'masks', img_id + '_0000_bet.nii.gz')
@@ -77,18 +78,30 @@ def run_case(
     if has_mask:
         mask_img = sitk.ReadImage(mask_path)
         mask_data = sitk.GetArrayFromImage(mask_img)[np.newaxis, ...]
-        original_spacing = mask_img.GetSpacing()[::-1]  # Convert from (x, y, z) to (z, y, x)
-        mask_1mm = resample_data_or_seg_to_spacing(mask_data, original_spacing, target_spacing, is_seg=True)
+        mask_spacing = mask_img.GetSpacing()[::-1]  # Convert from (x, y, z) to (z, y, x)
+        mask_1mm = resample_data_or_seg_to_spacing(mask_data, mask_spacing, target_spacing, is_seg=True)
         center = get_mask_center(mask_1mm[0])
         resized_mask = crop_center_with_padding_np(mask_1mm[0], center, crop_size)
 
+    channels = []
     for mod_id in range(num_modalities):
         img = sitk.ReadImage(join(base_img_path + f'_000{mod_id}.nii.gz'))
         data = sitk.GetArrayFromImage(img)[np.newaxis, ...]
+        # Read spacing from the image itself. Previously this reused the mask's
+        # spacing, which left it unbound entirely when no mask existed (making the
+        # `else` branch below unreachable) and mis-resampled modalities whose native
+        # spacing differs from modality 0's.
+        original_spacing = img.GetSpacing()[::-1]
         data_1mm = resample_data_or_seg_to_spacing(data, original_spacing, target_spacing)
 
         if has_mask:
             if brain_extract:
+                if data_1mm.shape != mask_1mm.shape:
+                    raise ValueError(
+                        f"{img_id} modality {mod_id}: resampled image {data_1mm.shape} does not "
+                        f"match resampled brain mask {mask_1mm.shape}. Modalities must be "
+                        f"co-registered with the mask to use brain_extract=True."
+                    )
                 data_1mm *= mask_1mm
             resized_img = crop_center_with_padding_np(data_1mm[0], center, crop_size)[np.newaxis, ...]
         else:
@@ -98,13 +111,16 @@ def run_case(
         normalizer = ZScoreNormalization()
         if has_mask:
             normalizer.use_mask_for_norm = True
-            data = normalizer.run(resized_img, resized_mask[np.newaxis, ...])
+            channels.append(normalizer.run(resized_img, resized_mask[np.newaxis, ...]))
         else:
-            data = normalizer.run(resized_img)
+            channels.append(normalizer.run(resized_img))
 
-        block_size_data, chunk_size_data = comp_blosc2_params(resized_img.shape, crop_size, data.itemsize)
-        out_path_truncated = join(output_dir, f'{img_id}_000{mod_id}')
-        save_case(data, out_path_truncated, chunks=chunk_size_data, blocks=block_size_data)
+    # One file per case, channel-stacked: `SurvivalData` loads `<case>.b2nd` and has no
+    # way to discover or stack per-modality files.
+    data = np.concatenate(channels, axis=0)
+    block_size_data, chunk_size_data = comp_blosc2_params(data.shape, crop_size, data.itemsize)
+    out_path_truncated = join(output_dir, img_id)
+    save_case(data, out_path_truncated, chunks=chunk_size_data, blocks=block_size_data)
 
 
 def load_crop_brainextract_normalize_images(
@@ -113,7 +129,8 @@ def load_crop_brainextract_normalize_images(
         target_spacing: List[float],
         patch_size: List[int],
         brain_extract: bool = True,
-        num_workers: int = 1
+        num_workers: int = 1,
+        n_splits: int = 5
 ) -> None:
     """
     Preprocesses all multi-modal brain images in a dataset by performing:
@@ -133,6 +150,8 @@ def load_crop_brainextract_normalize_images(
         patch_size (List[int]): The target output patch size.
         brain_extract (bool, optional): Whether to apply skull stripping if a brain mask exists. Default is True.
         num_workers (int, optional): Number of parallel workers to use. Default is 1.
+        n_splits (int, optional): Number of cross-validation folds written to splits.json.
+                                  Must match `data.cv.k` at training time. Default is 5.
 
     Raises:
         RuntimeError: If some image identifiers are missing one or more expected modalities.
@@ -169,7 +188,7 @@ def load_crop_brainextract_normalize_images(
         pool.starmap(run_case, args_list)
 
     # Save splits for cross-validation
-    split_file = generate_crossval_split(unique_ids, n_splits=3)
+    split_file = generate_crossval_split(unique_ids, n_splits=n_splits)
     with open(os.path.join(out_folder, 'splits.json'), "w") as f:
         json.dump(split_file, f, indent=2)
 

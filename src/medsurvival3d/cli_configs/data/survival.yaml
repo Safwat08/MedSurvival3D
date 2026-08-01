@@ -47,7 +47,12 @@ trainer:
     checkpoint:
       monitor: "Val/C-index"
       mode: "max"
-      filename: "{epoch}-{Val/C-index:.4f}"
+      # auto_insert_metric_name must stay False: Lightning's default expands
+      # "{Val/C-index}" to "Val/C-index=0.73", and that '/' becomes a real
+      # directory separator, burying the .ckpt below the fold dir. The literal
+      # "Val_C-index=" is the form inference's _checkpoint_score_from_name parses.
+      filename: "epoch={epoch:02d}-Val_C-index={Val/C-index:.4f}"
+      auto_insert_metric_name: False
     early_stopping:
       _target_: lightning.pytorch.callbacks.EarlyStopping
       monitor: "Val/C-index"
