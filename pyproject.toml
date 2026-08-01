@@ -43,6 +43,7 @@ dependencies = [
 ]
 
 [project.scripts]
+medsurvival3d-prepare = "medsurvival3d.cli.prepare:main"
 medsurvival3d-train = "medsurvival3d.cli.train:main"
 medsurvival3d-infer = "medsurvival3d.inference.survival:main"
 

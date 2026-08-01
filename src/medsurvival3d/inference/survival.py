@@ -112,6 +112,30 @@ def _fold_dir(exp_dir, fold):
     return candidates[0]
 
 
+_FOLD_DIR_RE = re.compile(r"^(?:fold_)?(\d+)$")
+
+
+def discover_folds(exp_dir):
+    """Fold indices that have a directory under `exp_dir`, ascending.
+
+    Recognises both layouts `_fold_dir` accepts (`0/` and `fold_0/`). Used when
+    `folds` is left unset, so a run infers its own fold count rather than failing
+    partway through against a hardcoded [0, 1, 2, 3, 4] — a failure that costs a
+    full inference pass per existing fold before it hits the missing one.
+    """
+    exp_dir = Path(exp_dir)
+    if not exp_dir.is_dir():
+        return []
+    folds = set()
+    for child in exp_dir.iterdir():
+        if not child.is_dir():
+            continue
+        match = _FOLD_DIR_RE.match(child.name)
+        if match:
+            folds.add(int(match.group(1)))
+    return sorted(folds)
+
+
 def _checkpoint_score_from_name(path):
     text = str(path)
     patterns = [
@@ -922,10 +946,18 @@ def _inference_impl(cfg):
     pred_dir.mkdir(parents=True, exist_ok=True)
     device = _resolve_device(cfg.device)
 
+    folds = list(cfg.folds) if cfg.folds is not None else discover_folds(exp_dir)
+    if not folds:
+        raise FileNotFoundError(
+            f"No fold directories (`0/` or `fold_0/`) found under {exp_dir}. "
+            "exp_dir must be the run-id directory holding config.yaml next to the "
+            "numbered fold directories. Pass folds=[...] to override discovery."
+        )
+
     metrics_rows = []
     pooled_val_risks = []
     fold_results = []
-    for fold in cfg.folds:
+    for fold in folds:
         fold_results.append(
             run_fold(
                 cfg=cfg,
