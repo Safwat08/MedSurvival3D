@@ -14,6 +14,29 @@ import torch
 from medsurvival3d.cli._resolvers import make_omegaconf_resolvers
 
 
+def _resolve_fold_loggers(cfg_trainer):
+    """Read the logger configuration without mutating `cfg_trainer`.
+
+    Returns `(csv_logger_dir_or_None, wandb_logger_cfg_or_None, trainer_cfg)`, where
+    `trainer_cfg` is a copy with both logger keys removed, ready to instantiate.
+
+    The previous inline version deleted `csv_logger_dir` and popped `logger` off the
+    live config *inside* the per-fold loop, so fold 1 onwards saw neither key and
+    silently lost the wandb logger. Reading without mutating makes the result
+    identical for every fold.
+    """
+    csv_logger_dir = cfg_trainer.get("csv_logger_dir", None)
+    logger_cfg = cfg_trainer.get("logger", None)
+    trainer_cfg = OmegaConf.create(
+        {
+            key: value
+            for key, value in cfg_trainer.items()
+            if key not in ("csv_logger_dir", "logger")
+        }
+    )
+    return csv_logger_dir, logger_cfg, trainer_cfg
+
+
 @hydra.main(version_base=None, config_path="../cli_configs", config_name="train")
 def _train(cfg):
 
@@ -105,15 +128,14 @@ def _train(cfg):
                     )
 
         # instantiate trainer, model and dataset
-        csv_logger_dir = cfg.trainer.get("csv_logger_dir", None)
+        csv_logger_dir, trainer_logger, trainer_cfg = _resolve_fold_loggers(cfg.trainer)
         if csv_logger_dir:
-            OmegaConf.set_struct(cfg.trainer, False)
-            del cfg.trainer["csv_logger_dir"]
-            trainer_logger = cfg.trainer.pop("logger")
-            OmegaConf.set_struct(cfg.trainer, True)
             wandb_logger = instantiate(trainer_logger)
             csv_logger = CSVLogger(save_dir=str(csv_logger_dir), name="", version="")
-            trainer = instantiate(cfg.trainer, logger=[wandb_logger, csv_logger])
+            # Built from the filtered copy: `logger` is passed explicitly here and
+            # `csv_logger_dir` is not a Trainer argument. cfg.trainer itself stays
+            # intact so the next fold reads the same configuration.
+            trainer = instantiate(trainer_cfg, logger=[wandb_logger, csv_logger])
         else:
             trainer = instantiate(cfg.trainer)
         model = instantiate(cfg.model)
