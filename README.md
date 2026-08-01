@@ -6,7 +6,9 @@ framework](https://github.com/MIC-DKFZ/image_classification), retargeted from
 classification to survival, and able to start from
 [nnssl](https://github.com/MIC-DKFZ/nnssl) checkpoints.
 
-Two Hydra-driven commands: **`medsurvival3d-train`** and **`medsurvival3d-infer`**.
+Three commands: **`medsurvival3d-prepare`** turns raw NIfTI plus a clinical CSV
+into the dataset layout, then the Hydra-driven **`medsurvival3d-train`** and
+**`medsurvival3d-infer`** do the rest.
 
 > 📖 Bringing your own raw NIfTI cohort? Follow the
 > **[step-by-step tutorial](docs/tutorials/3d-mri-survival.md)** instead — it covers
@@ -73,12 +75,47 @@ and let the model bin it against `fixed_survival_time_bins.cut_points_years`.
 The image directory can be called anything — it's the `data.module.image_dir` key,
 which ships as `nnUNetResEncUNetLPlans_3d_fullres`, hence the override above.
 
-The repo will preprocess raw NIfTI into this layout for you; the
-[tutorial](docs/tutorials/3d-mri-survival.md) walks through it.
+### Producing it from raw NIfTI
+
+`medsurvival3d-prepare` writes all three artifacts from a folder of volumes and a
+clinical table. It stages the nnU-Net layout, derives brain masks, resamples,
+crops, z-scores, and joins your CSV — the steps that used to be scripts you wrote.
+
+```shell
+medsurvival3d-prepare \
+  --nifti-dir /data/raw_nifti \
+  --csv /data/clinical.csv \
+  --out /data/survival_dataset \
+  --time-col os_days --time-unit days \
+  --event-col vital_status --event-values Dead
+```
+
+It prints what it inferred — case ids, how each raw event value was mapped, the
+time range, and how many cases matched a clinical row — then runs. Add
+`--dry-run` to stop after that report, which takes seconds and needs no GPU.
+
+Worth reading that report rather than skipping it. The two mistakes it exists to
+catch are both silent otherwise: an inverted event column trains to completion and
+reports a plausible C-index that means nothing, and a case-id mismatch surfaces as
+a `KeyError` inside a DataLoader worker long after preprocessing finished.
+
+| Flag | Default | When to change it |
+|---|---|---|
+| `--id-regex` | whole filename stem | ids need extracting from a longer name; first capture group wins |
+| `--modalities` | single channel | multi-channel input, e.g. `t1c,flair`, in channel order |
+| `--id-col` | tries `subject_id`, `case_id`, `patient_id`, `case`, `id` | your CSV names it something else |
+| `--event-values` | `1,true,yes,dead,deceased,event` | anything else counts as censored. For a `censored` column, name *its* falsy values: `--event-col censored --event-values 0,no,false` |
+| `--brain-mask` | `nonzero` | `hdbet` for non-skull-stripped input; `none` squeezes rather than crops |
+| `--patch-size` | `128 128 128` | must be at least the `data.patch_size` you train with |
+| `--folds` | `5` | must equal `data.cv.k` |
+| `--skip-preprocess` | off | rebuild labels only, after a CSV fix, reusing existing `.b2nd` |
+
+The command finishes by printing a ready-to-run `medsurvival3d-train` invocation
+with your paths filled in.
 
 Two things worth getting right up front: `data.cv.k` must equal the number of
 folds in `splits.json`, and the case ids must match exactly across the `.b2nd`
-filenames, the label keys, and the split lists.
+filenames, the label keys, and the split lists. `prepare` enforces both.
 
 ## Configuration
 
