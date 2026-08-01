@@ -85,7 +85,10 @@ def test_pchazard_surv_oracle_pycox():
 
     # predict_surv returns [B, K+1] with S(0)=1 at column 0; drop it -> [B, K]
     ref_full = model.predict_surv(phi.numpy(), numpy=False)
-    ref = torch.as_tensor(np.asarray(ref_full))[:, 1:].float()
+    # pycox returns a tensor on its own device (CUDA where available), so this must
+    # come back to host before any numpy conversion. Without .cpu() the test passes
+    # on a CPU-only machine and fails on the GPU box.
+    ref = ref_full.detach().cpu()[:, 1:].float()
 
     ours = logits_to_survival("pchazard", phi)
     assert ours.shape == ref.shape, (ours.shape, ref.shape)

@@ -175,6 +175,11 @@ def _make_stub_model(loss_name, train_risks, val_risks, train_times, val_times,
     """Build a minimal object with the attrs _compute_stratification_metrics reads."""
     stub = types.SimpleNamespace()
     stub.survival_loss_name = loss_name
+    # Production sets this in BaseModel.__init__ (trainer.py:135) and reads it at
+    # six sites including _compute_stratification_metrics. For a composite loss it
+    # is criterion.primary; for every single loss — which is all this helper builds
+    # — it equals survival_loss_name.
+    stub.survival_primary_name = loss_name
     stub.train_survival_risks = [torch.as_tensor(train_risks)] if train_risks is not None else []
     stub.val_survival_risks = [torch.as_tensor(val_risks)] if val_risks is not None else []
     stub.train_survival_curves = [torch.as_tensor(train_curves)] if train_curves is not None else []

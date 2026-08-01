@@ -90,9 +90,12 @@ def test_loss_device_consistency_cuda():
 
 
 def test_balance_zero_inside_range():
-    assert float(group_balance_penalty(torch.tensor([0.5] * 10))) == 0.0
-    assert float(group_balance_penalty(torch.tensor([0.2] * 10))) == 0.0
-    assert float(group_balance_penalty(torch.tensor([0.8] * 10))) == 0.0
+    # The penalty is built from subtractions that cancel exactly in exact
+    # arithmetic but leave float64 dust (~4e-15), so this is a tolerance
+    # comparison, not an equality one.
+    for fraction in (0.5, 0.2, 0.8):
+        penalty = float(group_balance_penalty(torch.tensor([fraction] * 10)))
+        assert penalty == pytest.approx(0.0, abs=1e-12), fraction
 
 
 def test_balance_quadratic_below_min():
