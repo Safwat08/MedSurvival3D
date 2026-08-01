@@ -1,207 +1,159 @@
 # SSL3D Survival
 
-This repository is a fork of the original 3D medical image classification codebase
-from the [Helmholtz Imaging image classification framework](https://github.com/MIC-DKFZ/image_classification).
-It has been adapted for 3D survival modeling and can fine-tune checkpoints from
-[nnssl](https://github.com/MIC-DKFZ/nnssl).
+Fine-tune a self-supervised 3D medical-imaging backbone on time-to-event data.
+Fork of the [Helmholtz Imaging image classification
+framework](https://github.com/MIC-DKFZ/image_classification), retargeted from
+classification to survival, and able to start from
+[nnssl](https://github.com/MIC-DKFZ/nnssl) checkpoints.
+
+Two Hydra-driven commands: **`medsurvival3d-train`** and **`medsurvival3d-infer`**.
+
+> 📖 Bringing your own raw NIfTI cohort? Follow the
+> **[step-by-step tutorial](docs/tutorials/3d-mri-survival.md)** instead — it covers
+> staging, preprocessing, labels, training, and inference end to end.
 
 <sub>Copyright German Cancer Research Center (DKFZ) and contributors. Please make sure that your usage of this code is in compliance with its license.</sub>
 
-## Installation
+## Quickstart with Docker
 
-Install into a virtual environment. `requirements.txt` carries the full
-dependency set; the editable install then puts the package and its two console
-commands on your `PATH`:
+Needs an NVIDIA driver on the host and nothing else.
+
+```shell
+docker build -t medsurvival3d:latest .     # ~10 min
+mkdir -p ~/ms3d/ckpt ~/ms3d/exp            # make these first, or Docker creates them root-owned
+```
+
+```shell
+docker run --rm --gpus all --shm-size=16g \
+  --user "$(id -u):$(id -g)" \
+  -v ~/ms3d/ckpt:/ckpt \
+  -v ~/ms3d/exp:/exp \
+  -v /path/to/your/data:/data \
+  medsurvival3d:latest \
+  medsurvival3d-train env=local data=survival \
+    data_dir=/data exp_dir=/exp \
+    data.module.image_dir=images_b2nd \
+    model.chpt_path=/ckpt/checkpoint_final.pth
+```
+
+The S3D backbone (852 MB, CC-BY-4.0) downloads itself into `/ckpt` on the first
+run and is checksum-verified. Mount your own copy there to skip the download.
+`WANDB_MODE=offline` is already baked into the image.
+
+`--shm-size` and `--user` aren't optional: Docker's default 64 MB `/dev/shm`
+crashes the DataLoader workers, and without `--user` everything written to `/exp`
+ends up owned by root.
+
+## Or install locally
 
 ```shell
 pip install -r requirements.txt
-pip install -e .          # provides the `medsurvival3d-train` / `medsurvival3d-infer` commands
+pip install -e .        # provides medsurvival3d-train / medsurvival3d-infer
 ```
 
-You may need to adapt the CUDA versions for `torch` and `torchvision`.
+Adapt the CUDA version of `torch`/`torchvision` to your driver. The editable
+install puts both the package and its configs on the path, so the commands work
+from any directory.
 
-## Running 3D Survival
+## Data
 
-> This fork trains **discrete-time survival** models, not the upstream
-> classification task. After `pip install -e .` two Hydra-driven console
-> commands are on your `PATH`: `medsurvival3d-train` (training) and
-> `medsurvival3d-infer` (inference). The editable install makes package imports
-> and Hydra config discovery resolve from **any** working directory — you no
-> longer need to `cd` into the repo.
-
-`medsurvival3d-train` composes environment, model, and data config groups
-(shipped as package data under `src/medsurvival3d/cli_configs/`). Override any
-value on the command line:
-
-| Group | Options | Default |
-|-------|---------|---------|
-| `env=` | environment config name | project default |
-| `model=` | model config name | project default |
-| `data=` | dataset/loss config name | project default |
-
-The `data=` choice selects **both the dataset and the survival loss** (e.g.
-NLL/logistic-hazard, Cox, DeepHit, PMF, MTLR, BCE survival, Weibull, PC-Hazard,
-composite, or soft-logrank).
-
-## Data preparation
-
-Training does not read NIfTI. It reads one channel-stacked Blosc2 volume per
-case, plus a splits file and a labels file. Stage your raw data like nnU-Net:
+Training reads preprocessed Blosc2 volumes, not NIfTI:
 
 ```
-<raw>/imagesTr/<case_id>_0000.nii.gz    # one file per modality: _0000, _0001, ...
-<raw>/masks/<case_id>_0000_bet.nii.gz   # optional, see below
+<data_dir>/survival_dataset/
+├── images_b2nd/<case_id>.b2nd    # one file per case, shape [C, X, Y, Z]
+├── survival_labels.json          # {"case_0001": {"event": 1, "time": 2.23}, ...}
+└── splits.json                   # [{"train": [...], "val": [...]}, ...] — one entry per fold
 ```
 
-Then preprocess:
+`event` is 1 for an observed event and 0 for censored. `time` is continuous
+follow-up in years (`time_years` and `time_months` work too) — give the raw time
+and let the model bin it against `fixed_survival_time_bins.cut_points_years`.
 
-```python
-from medsurvival3d.data.preprocessing.datasets.template_brain_preprocessing import (
-    load_crop_brainextract_normalize_images,
-)
+The image directory can be called anything — it's the `data.module.image_dir` key,
+which ships as `nnUNetResEncUNetLPlans_3d_fullres`, hence the override above.
 
-load_crop_brainextract_normalize_images(
-    in_folder="<raw>",
-    out_folder="<prep>",
-    target_spacing=[1.0, 1.0, 1.0],
-    patch_size=[96, 96, 96],
-    brain_extract=False,
-    num_workers=8,
-    n_splits=3,
-)
-```
+The repo will preprocess raw NIfTI into this layout for you; the
+[tutorial](docs/tutorials/3d-mri-survival.md) walks through it.
 
-That writes `<prep>/<case_id>.b2nd` (shape `[C, *patch_size]`) and
-`<prep>/splits.json`. You supply `survival_labels.json` yourself, keyed by case id:
+Two things worth getting right up front: `data.cv.k` must equal the number of
+folds in `splits.json`, and the case ids must match exactly across the `.b2nd`
+filenames, the label keys, and the split lists.
 
-```json
-{
-  "case_0001": {"event": 1, "time": 2.23},
-  "case_0002": {"event": 0, "time": 8.67}
-}
-```
+## Configuration
 
-`event` is 1 for an observed event and 0 for censored; `time` is follow-up in
-years (`time_years` and `time_months` also work). Give the **continuous** time and
-let the model bin it — bin edges come from `fixed_survival_time_bins.cut_points_years`
-in the data config, and both training and inference derive bins from `time`.
+Three config groups compose the run, all shipped under
+`src/medsurvival3d/cli_configs/`. Override anything on the command line.
 
-Point the datamodule at these in your data config:
+| Group | Default | Sets |
+|-------|---------|------|
+| `env=` | `local` | `exp_dir`, `data_dir` |
+| `model=` | `resenc_survival` | ResEnc backbone + survival head |
+| `data=` | `survival` | datamodule, patch size, time bins, and the loss |
 
-```yaml
-data:
-  module:
-    data_root_dir: <root>
-    image_dir: <prep-relative-to-root>
-    label_file: <root>/survival_labels.json
-    split_file: <prep>/splits.json
-```
+`data=survival` is the config wired to `SurvivalDataModule` and the layout above,
+so the quickstart passes it only for clarity.
 
-### Gotchas
+A few overrides that come up often:
 
-- **`n_splits` must equal `data.cv.k`.** They are set in two different places and
-  nothing checks that they agree.
-- **The `masks/` slot expects a brain-extraction mask**, and with
-  `brain_extract=True` the image is multiplied by it. If you pass a *lesion* mask
-  instead, use `brain_extract=False` — the mask then only supplies the crop
-  centre, giving a lesion-centred crop of the intact volume. With `True` you
-  would zero out everything except the lesion.
-- **With no `masks/` directory** the whole volume is resampled down to
-  `patch_size`, which distorts anatomy. Prefer supplying a mask.
-- **File extension:** the filename patterns hardcode `.nii.gz`, but the reader
-  detects gzip from the file contents, not the name. A symlink named `.nii.gz`
-  pointing at an uncompressed `.nii` works, so there is no need to recompress a
-  large uncompressed dataset.
-- **Splits are not stratified on event status.** With few events, a fold can end
-  up with too few to compute a meaningful C-index.
-- **Site-specific data configs are gitignored** (`survival_synth_*.yaml`,
-  `survival_meningioma_*.yaml`) because they hardcode absolute paths. They must
-  still live in `src/medsurvival3d/cli_configs/data/` for Hydra's `data=` selector
-  to find them, and a fresh clone will not recreate them.
+- `data.cv.k=<n>` sets the fold count; `data.module.fold=<k>` runs one fold.
+- `+trainer.fast_dev_run=true` pushes one train and one val batch through the
+  whole graph. Always worth doing before a real run.
+- `model.pretrained=False` trains from scratch. Otherwise `model.chpt_path` is
+  required, and the run exits with a message if it's missing.
+- **Don't set `seed=`.** A fixed seed turns on `deterministic=True`, and the CUDA
+  `avg_pool3d` backward has no deterministic kernel, so the run crashes.
 
-## Train — fine-tune from an SSL checkpoint
+## Losses
 
-The model config defaults to `pretrained: True`, so you **must** pass
-`model.chpt_path` or the run crashes in `torch.load(None)`:
+Ten, chosen by `model.survival_loss.name`:
+
+| | |
+|---|---|
+| Discrete-time hazard / PMF | `nll`, `pmf`, `mtlr`, `bcesurv`, `pchazard`, `deephit` |
+| Continuous-time | `cox` (proportional hazards), `weibull` (parametric AFT) |
+| Ranking / stratification | `soft_logrank` (differentiable log-rank) |
+| Combination | `composite` — weighted sum, one member marked `primary` |
+
+Each has a `cli_configs/data/survival_<loss>.yaml`. Those are loss-sweep configs
+on a different datamodule and they set `save_top_k: 0`, so don't train with them
+directly — copy the `model.survival_loss` block out of one into your own config.
+
+## Inference
 
 ```shell
-WANDB_MODE=offline medsurvival3d-train \
-  env=<env_config> \
-  data=<data_config> \
-  model.chpt_path=/path/to/checkpoint_final.pth \
-  exp_dir=/your/writable/output/dir
+medsurvival3d-infer \
+  exp_dir=<run-id dir> \
+  splits_json=/path/to/splits.json \
+  pred_dir=/your/predictions/out
 ```
 
-## Train — from scratch (no checkpoint)
-
-```shell
-WANDB_MODE=offline medsurvival3d-train \
-  env=<env_config> \
-  data=<data_config> \
-  model.pretrained=False \
-  exp_dir=/your/writable/output/dir
-```
-
-## Quick smoke test (one train + val step)
-
-```shell
-WANDB_MODE=offline medsurvival3d-train \
-  env=<env_config> \
-  data=<data_config> \
-  model.chpt_path=/path/to/checkpoint_final.pth \
-  exp_dir=/your/writable/output/dir \
-  data.cv.k=1 +trainer.fast_dev_run=true
-```
-
-### Overrides & gotchas
-
-- **`exp_dir=`** — override it with a writable directory for checkpoints and
-  W&B logs.
-- **Progress bar** — disable it for non-interactive SSH runs with
-  `trainer.enable_progress_bar=false trainer.callbacks.progressbar=null`.
-- **Do not set `seed=`** — leave the default (`False`). A fixed seed enables
-  `deterministic=True`, which crashes the non-deterministic CUDA `avg_pool3d` backward.
-- **`WANDB_MODE=offline`** (or `trainer.logger.offline=true`) avoids a W&B login.
-- **Cross-validation:** `data.cv.k=<folds>` controls the number of folds.
-  `data.module.fold=<k>` picks a specific fold.
-- Mixed precision (`trainer.precision='16-mixed'`) is the default.
-
-## Inference / evaluation
-
-The second console command, `medsurvival3d-infer`
-(`medsurvival3d/inference/survival.py`), loads the best checkpoint per fold from
-a finished run's `exp_dir`, runs val+test, ensembles folds, and writes
-`metrics.csv` + per-fold predictions. Required args: `exp_dir`, `splits_json`,
-`pred_dir`.
-
-Note that inference's `exp_dir` is **not** the `exp_dir=` you passed to training.
-Training nests its output under a run-id, and inference wants that innermost
-directory — the one holding `config.yaml` next to the numbered fold dirs:
+Inference's `exp_dir` is **not** the `exp_dir=` you passed to training. Training
+nests output under a run id, and inference wants that innermost directory — the
+one holding `config.yaml` next to the numbered fold directories:
 
 ```
-<training exp_dir>/debug/survival/<run name>/checkpoints/<uuid>/
-├── config.yaml     <- inference exp_dir points HERE
+<training exp_dir>/debug/survival/<name>/checkpoints/<uuid>/
+├── config.yaml          <- point inference HERE
 ├── 0/epoch=00-Val_C-index=0.8276.ckpt
 ├── 1/...
 └── 2/...
 ```
 
-```shell
-medsurvival3d-infer \
-  exp_dir=.../checkpoints/<uuid> \
-  splits_json=/path/to/splits.json \
-  pred_dir=/your/predictions/out \
-  folds=[0,1,2]
-```
+It runs whichever fold directories it finds under `exp_dir`, so there's nothing to
+pass for the usual case. Add `folds=[0,2]` to restrict it to a subset.
 
-Set `folds` to the folds you actually trained; it defaults to `[0,1,2,3,4]` and
-will fail on a missing fold directory.
+You get `predictions.csv`, survival curves, KM plots and landmark risk tables per
+fold, plus a pooled `metrics.csv` (C-index, IBS, event counts). With more than one
+fold you also get `ensemble/`: since each fold predicts only on its own held-out
+cases, that table is their concatenation — the full cohort, each patient scored
+once by the model that didn't train on them. It's cross-validated, not held-out,
+which is why its rows are labelled `split=oof`.
 
-Each fold predicts on its own held-out set, and because those sets are disjoint
-the `ensemble/` output is their **concatenation** — the full cohort, each patient
-scored once by the one model that did not train on them. It is not an average
-across folds.
+`cox` and `soft_logrank` produce a scalar risk only, so they get no survival
+curve, no IBS, and no landmark table.
 
+---
 
 **If you use this codebase, please cite:**
 ```
@@ -215,4 +167,3 @@ across folds.
    url={https://arxiv.org/abs/2412.17041},
    }
 ```
-
