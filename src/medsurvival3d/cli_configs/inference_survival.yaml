@@ -11,7 +11,7 @@ override hydra/job_logging: disable
 exp_dir: ???
 splits_json: ???
 pred_dir: ???
-folds: [0, 1, 2, 3, 4]
+folds: null          # null = use whatever fold directories exist under exp_dir
 checkpoint_glob: "*.ckpt"
 landmark_years: [1, 2, 5]
 time_bin_labels: ["0-1y", "1-2y", "2-3y", "3-5y", "5y+"]
