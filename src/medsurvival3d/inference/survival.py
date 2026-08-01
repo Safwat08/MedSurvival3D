@@ -825,7 +825,12 @@ def make_ensemble_outputs(fold_results, survival_loss_name):
         "patient_id": [
             pid for result in fold_results for pid in result["test_outputs"]["patient_id"]
         ],
-        "split": "test",
+        # Not a held-out test set: this is the pooled out-of-fold table, the union of
+        # every fold's held-out set, i.e. the full training cohort with each patient
+        # scored once by the one model that did not train on them. Labelling it
+        # "test" invites reporting it as held-out performance. Sibling file
+        # oof_validation_cutoff.json already uses this vocabulary.
+        "split": "oof",
         "fold": "ensemble",
         "time_bin": pooled("time_bin"),
         "time": pooled("time"),
@@ -973,7 +978,7 @@ def _inference_impl(cfg):
         ensemble_row = {
             "scope": "ensemble",
             "fold": "all",
-            "split": "test",
+            "split": "oof",  # see make_ensemble_outputs
             "c_index": metrics["c_index"],
             "ibs": metrics["ibs"],
             "n_patients": metrics["n_patients"],
