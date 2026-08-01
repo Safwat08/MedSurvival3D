@@ -634,6 +634,32 @@ def prediction_dataloader(datamodule, dataset):
     )
 
 
+def _reuse_outputs_for_split(source_outputs, split):
+    """Copy a completed inference pass so it can be written under another split.
+
+    run_split_inference stamps the producing split into its result (see the
+    "split" key it returns), so a reused pass must be relabelled or the rows land
+    in the test CSV tagged "val". Copies rather than aliases because the caller
+    rewrites "risk" in place.
+    """
+    reused = dict(source_outputs)
+    reused["split"] = split
+    return reused
+
+
+def _splits_are_identical(left, right):
+    """True when two datasets hold the same case ids in the same order.
+
+    Order matters: prediction rows are written positionally, so a reordered list
+    would silently misalign labels even though the patient set matches.
+    """
+    left_ids = getattr(left, "img_files", None)
+    right_ids = getattr(right, "img_files", None)
+    if left_ids is None or right_ids is None:
+        return False
+    return list(left_ids) == list(right_ids)
+
+
 def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risks):
     if instantiate is None:
         raise ModuleNotFoundError("Hydra is required to instantiate the survival data module.")
@@ -691,13 +717,22 @@ def run_fold(cfg, exp_dir, pred_dir, fold, device, metrics_rows, pooled_val_risk
         train_events = np.asarray(_tr_events, dtype=bool)
 
     fold_outputs = {}
+    # _load_split_ids aliases 'test' to this fold's held-out 'val' set (see
+    # data/survival.py:25), so the two passes are usually identical work. Run the
+    # model once and reuse it, while still writing both output sets unchanged.
+    reuse_val_for_test = _splits_are_identical(
+        datamodule.val_dataset, datamodule.test_dataset
+    )
     for split, dataloader, dataset in [
         ("val", prediction_dataloader(datamodule, datamodule.val_dataset), datamodule.val_dataset),
         ("test", prediction_dataloader(datamodule, datamodule.test_dataset), datamodule.test_dataset),
     ]:
-        outputs = run_split_inference(
-            model, dataloader, dataset, device, split, fold, cut_points_years, num_bins
-        )
+        if split == "test" and reuse_val_for_test:
+            outputs = _reuse_outputs_for_split(fold_outputs["val_outputs"], split)
+        else:
+            outputs = run_split_inference(
+                model, dataloader, dataset, device, split, fold, cut_points_years, num_bins
+            )
         if survival_loss_name in ("cox", "soft_logrank"):
             outputs["risk"] = outputs["risk_scalar"]
         if split == "val":
