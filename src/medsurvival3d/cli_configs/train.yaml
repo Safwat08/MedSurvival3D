@@ -2,7 +2,10 @@ defaults:
   - _self_
   - env: local
   - model: resenc_survival
-  - data: survival_soft_logrank
+  # survival = SurvivalDataModule, one .b2nd per case, saves checkpoints.
+  # The survival_<loss>.yaml configs are sweep configs on a different datamodule
+  # and set save_top_k: 0, so they must be selected deliberately, not defaulted to.
+  - data: survival
 
 teamname: 'debug'
 output_subdir: ${exp_dir}/${teamname}/survival/${data.module.name}/checkpoints/${make_group_name:}
